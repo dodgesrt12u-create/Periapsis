@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Gravity Assist — Solar Slingshot</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #060812; color: #e2e8f0; font-family: system-ui, sans-serif; overflow: hidden; touch-action: none; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #hud {
+    position: fixed; top: 16px; left: 16px; right: 16px;
+    display: flex; justify-content: space-between; align-items: flex-start;
+    pointer-events: none; gap: 12px; flex-wrap: wrap;
+  }
+  .panel {
+    background: rgba(15, 23, 42, 0.85); backdrop-filter: blur(8px);
+    border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 10px;
+    padding: 12px 16px; pointer-events: auto;
+  }
+  h1 { margin: 0 0 4px; font-size: 18px; color: #38bdf8; }
+  p { margin: 0; font-size: 13px; color: #cbd5e1; max-width: 360px; line-height: 1.4; }
+  .controls { display: flex; align-items: center; gap: 10px; font-size: 13px; flex-wrap: wrap; }
+  button {
+    background: #1e293b; color: #f8fafc; border: 1px solid #475569;
+    padding: 7px 12px; border-radius: 6px; cursor: pointer; font-weight: 600; font-size: 13px;
+  }
+  button:hover { background: #334155; border-color: #38bdf8; }
+  input[type="range"] { accent-color: #38bdf8; width: 85px; cursor: pointer; }
+  
+  
+  #guideModal {
+    position: fixed; inset: 0; background: rgba(2, 6, 23, 0.8);
+    display: flex; align-items: center; justify-content: center; z-index: 10; padding: 16px;
+  }
+  .modal-card {
+    background: #0f172a; border: 1px solid #38bdf8; border-radius: 14px;
+    max-width: 440px; padding: 24px; box-shadow: 0 20px 40px rgba(0,0,0,0.6);
+  }
+  .modal-card h2 { margin: 0 0 12px; color: #38bdf8; font-size: 20px; }
+  .modal-card ul { padding-left: 20px; margin: 0 0 18px; color: #cbd5e1; font-size: 14px; line-height: 1.6; }
+  .modal-card li { margin-bottom: 6px; }
+  .modal-card button { width: 100%; background: #0284c7; border-color: #38bdf8; padding: 10px; font-size: 15px; }
+  .modal-card button:hover { background: #0369a1; }
+</style>
+</head>
+<body>
+
+<div id="guideModal">
+  <div class="modal-card">
+    <h2>🚀 How to Play Gravity Assist</h2>
+    <ul>
+      <li><strong>Aim & Launch:</strong> Click/touch anywhere, drag backward like a slingshot, and release to fire the cyan probe.</li>
+      <li><strong>Read the Dotted Line:</strong> The white dots preview your next 65 frames so you can see how gravity bends your curve.</li>
+      <li><strong>Real Planet Mass:</strong> Bigger worlds like <strong>Earth</strong> and <strong>Jupiter</strong> pull much harder than the <strong>Moon</strong> or <strong>Mars</strong>.</li>
+      <li><strong>Goal:</strong> Curve around the planets into the <strong>green wormhole</strong> without crashing!</li>
+    </ul>
+    <button id="startBtn">Start Mission</button>
+  </div>
+</div>
+
+<div id="hud">
+  <div class="panel">
+    <h1>Level <span id="lvl">1</span>/5 — <span id="lvlName">Lunar Flyby</span></h1>
+    <p id="hint">Drag backward to launch the probe past the Moon into the green portal.</p>
+  </div>
+  <div class="panel controls">
+    <label>Gravity: <strong id="gVal">1.0x</strong><br>
+      <input type="range" id="gSlider" min="0.5" max="1.6" step="0.1" value="1.0">
+    </label>
+    <button id="prevBtn" title="Previous Level">◀</button>
+    <button id="nextBtn" title="Next Level">▶</button>
+    <button id="resetBtn" title="Shortcut: R">↻ Reset</button>
+    <button id="helpBtn">? Guide</button>
+  </div>
+</div>
+
+<canvas id="c"></canvas>
+
+<script>
+const c = document.getElementById('c'), ctx = c.getContext('2d');
+const gSlider = document.getElementById('gSlider'), gVal = document.getElementById('gVal');
+const guideModal = document.getElementById('guideModal');
+let W, H, lvl = 0, probe, drag = null, trail = [], gMult = 1.0;
+
+
+const levels = [
+  {
+    name: "Lunar Flyby",
+    start: [0.2, 0.58], goal: [0.8, 0.58],
+    planets: [[0.5, 0.36, 26, 6500, "Moon", "#cbd5e1", "#64748b", false]],
+    hint: "Low gravity! Aim slightly above the Moon and let a gentle pull bend your path."
+  },
+  {
+    name: "Red Planet Curve",
+    start: [0.18, 0.65], goal: [0.82, 0.35],
+    planets: [[0.5, 0.52, 32, 8500, "Mars", "#f97316", "#9a3412", false]],
+    hint: "Mars has medium gravity—pass over its north pole to slingshot up to the portal."
+  },
+  {
+    name: "Earth & Moon Duo",
+    start: [0.15, 0.72], goal: [0.85, 0.28],
+    planets: [
+      [0.42, 0.48, 36, 10500, "Earth", "#3b82f6", "#10b981", false],
+      [0.68, 0.62, 20, 4500, "Moon", "#cbd5e1", "#64748b", false]
+    ],
+    hint: "Earth pulls strongly! Swing around Earth while keeping clear of the Moon below."
+  },
+  {
+    name: "Saturn Ring Slingshot",
+    start: [0.15, 0.5], goal: [0.85, 0.5],
+    planets: [[0.5, 0.5, 38, 12500, "Saturn", "#fde047", "#ca8a04", true]],
+    hint: "Use Saturn's wide gravity well to whip around the top or bottom."
+  },
+  {
+    name: "Jovian Gauntlet",
+    start: [0.14, 0.78], goal: [0.86, 0.22],
+    planets: [
+      [0.36, 0.42, 44, 15500, "Jupiter", "#fdba74", "#b45309", false],
+      [0.66, 0.62, 30, 8000, "Mars", "#f97316", "#9a3412", false]
+    ],
+    hint: "Jupiter is massive! Thread the S-curve between Jupiter and Mars."
+  }
+];
+
+function resize() { W = c.width = innerWidth; H = c.height = innerHeight; reset(); }
+
+function reset() {
+  const L = levels[lvl];
+  probe = { x: L.start[0] * W, y: L.start[1] * H, vx: 0, vy: 0, live: false };
+  trail = [];
+  drag = null;
+  document.getElementById('lvl').textContent = lvl + 1;
+  document.getElementById('lvlName').textContent = L.name;
+  document.getElementById('hint').textContent = L.hint;
+}
+
+function stepPhysics(p, planets) {
+  for (const [px, py, r, mass] of planets) {
+    const x = px * W, y = py * H;
+    const dx = x - p.x, dy = y - p.y;
+    const d2 = dx * dx + dy * dy, d = Math.sqrt(d2);
+    if (d < r + 6) return 'crash';
+    const force = (mass * gMult) / Math.max(d2, 950);
+    p.vx += (dx / d) * force;
+    p.vy += (dy / d) * force;
+  }
+  p.x += p.vx;
+  p.y += p.vy;
+  return 'ok';
+}
+
+function drawPlanet(x, y, r, name, c1, c2, hasRings) {
+  
+  ctx.beginPath(); ctx.arc(x, y, r * 2.5, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)'; ctx.lineWidth = 1; ctx.stroke();
+
+  
+  const grad = ctx.createRadialGradient(x - r * 0.3, y - r * 0.3, r * 0.2, x, y, r);
+  grad.addColorStop(0, c1);
+  grad.addColorStop(1, c2);
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fillStyle = grad; ctx.fill();
+
+
+  if (hasRings) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(-0.35);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, r * 1.9, r * 0.45, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(253, 224, 71, 0.65)';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '600 12px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(name, x, y + r + 16);
+}
+
+document.getElementById('startBtn').onclick = () => guideModal.style.display = 'none';
+document.getElementById('helpBtn').onclick = () => guideModal.style.display = 'flex';
+document.getElementById('resetBtn').onclick = reset;
+document.getElementById('prevBtn').onclick = () => { lvl = (lvl - 1 + levels.length) % levels.length; reset(); };
+document.getElementById('nextBtn').onclick = () => { lvl = (lvl + 1) % levels.length; reset(); };
+window.onkeydown = e => { if (e.key.toLowerCase() === 'r') reset(); };
+gSlider.oninput = e => { gMult = parseFloat(e.target.value); gVal.textContent = gMult.toFixed(1) + 'x'; };
+
+c.onpointerdown = e => { if (!probe.live && guideModal.style.display === 'none') drag = { x: e.clientX, y: e.clientY }; };
+c.onpointermove = e => { if (drag) drag = { x: e.clientX, y: e.clientY }; };
+c.onpointerup = e => {
+  if (!drag) return;
+  probe.vx = (probe.x - e.clientX) * 0.04;
+  probe.vy = (probe.y - e.clientY) * 0.04;
+  probe.live = true;
+  drag = null;
+};
+
+function loop() {
+  ctx.fillStyle = 'rgba(6, 8, 18, 0.35)';
+  ctx.fillRect(0, 0, W, H);
+  const L = levels[lvl];
+  const gx = L.goal[0] * W, gy = L.goal[1] * H;
+
+  // Goal wormhole
+  ctx.beginPath(); ctx.arc(gx, gy, 24, 0, Math.PI * 2);
+  ctx.strokeStyle = '#10b981'; ctx.lineWidth = 3; ctx.stroke();
+  ctx.fillStyle = 'rgba(16, 185, 129, 0.15)'; ctx.fill();
+
+  // Draw real planets
+  for (const [px, py, r, mass, name, c1, c2, hasRings] of L.planets) {
+    drawPlanet(px * W, py * H, r, name, c1, c2, hasRings);
+  }
+
+  // Extended 65-frame dotted trajectory preview
+  if (drag && !probe.live) {
+    const ghost = { x: probe.x, y: probe.y, vx: (probe.x - drag.x) * 0.04, vy: (probe.y - drag.y) * 0.04 };
+    for (let i = 0; i < 65; i++) {
+      if (stepPhysics(ghost, L.planets) === 'crash') break;
+      ctx.beginPath(); ctx.arc(ghost.x, ghost.y, 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(255, 255, 255, ${1 - i / 65})`;
+      ctx.fill();
+    }
+  }
+
+  // Update active probe
+  if (probe.live) {
+    if (stepPhysics(probe, L.planets) === 'crash') reset();
+    trail.push([probe.x, probe.y]);
+    if (trail.length > 75) trail.shift();
+    if (Math.hypot(gx - probe.x, gy - probe.y) < 28) { lvl = (lvl + 1) % levels.length; reset(); }
+    if (probe.x < -80 || probe.x > W + 80 || probe.y < -80 || probe.y > H + 80) reset();
+  }
+
+  // Trail & Probe
+  ctx.beginPath(); trail.forEach(([tx, ty], i) => i ? ctx.lineTo(tx, ty) : ctx.moveTo(tx, ty));
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.6)'; ctx.lineWidth = 2; ctx.stroke();
+
+  ctx.beginPath(); ctx.arc(probe.x, probe.y, 7, 0, Math.PI * 2);
+  ctx.fillStyle = '#38bdf8'; ctx.fill();
+
+  requestAnimationFrame(loop);
+}
+
+window.onresize = resize;
+resize(); loop();
+</script>
+</body>
+</html>
